@@ -2,7 +2,7 @@
 
 import { z } from "zod";
 
-import type { Prisma } from "../../../generated/prisma";
+import type { DailyLedgerStatus, Prisma } from "../../../generated/prisma";
 import { actionError, actionOk, type ActionResult } from "~/lib/action-result";
 import { decimalToNumber } from "~/lib/decimal";
 import { roundToTwoDecimals } from "~/lib/validation";
@@ -10,11 +10,16 @@ import {
   assertStoreManagerClosingDateIsToday,
   getKstLedgerDateParam,
 } from "~/features/ledger/date";
-import { editableLedgerStatuses } from "~/features/ledger/status-policy";
 import {
+  editableLedgerStatuses,
+  getEditableLedgerStatusesForActor,
+} from "~/features/ledger/status-policy";
+import {
+  ledgerInventoryConversionCancelSchema,
   ledgerInventoryConversionSchema,
   ledgerInventoryStoreAccessSchema,
   toFieldErrors,
+  type LedgerInventoryConversionCancelInput,
   type LedgerInventoryConversionInput,
 } from "~/features/inventory/schemas";
 import {
@@ -28,13 +33,15 @@ import {
 } from "~/features/inventory/fifo-lots";
 import { reconcileLedgerInventoryAdjustments } from "~/features/inventory/adjustment-reconciliation";
 import { getFrozenConversionAvailableQuantity } from "~/features/inventory/conversion-availability";
+import { toInventoryFlowActionError } from "~/features/inventory/inventory-flow-error";
 import { toFrozenConversionProductName } from "~/features/inventory/conversion-product";
 import { calculateInventoryAmount } from "~/server/calculations/inventory";
 import type {
   InventoryStepData,
   StoreManagerInventoryStepData,
 } from "~/features/inventory/types";
-import { writeAuditLog } from "~/server/audit";
+import { withLedgerEditContext, writeAuditLog } from "~/server/audit";
+import { supersedeCorrectionRecordsInTx } from "~/features/corrections/queries";
 import {
   requireHeadquartersStoreScope,
   requireLedgerHqEditContext,
@@ -81,6 +88,26 @@ function conversionError<T>(message: string, field?: string): ActionResult<T> {
     "VALIDATION_ERROR",
     message,
     field ? { [field]: [message] } : undefined,
+  );
+}
+
+function conversionFailure<T>(
+  label: string,
+  error: unknown,
+  message: string,
+): ActionResult<T> {
+  console.error(`[${label}] failed`, error);
+  return (
+    toInventoryFlowActionError(error) ??
+    actionError("LEDGER_SAVE_FAILED", message)
+  );
+}
+
+function parseHqReason(input: unknown) {
+  return hqReasonSchema.safeParse(
+    typeof input === "object" && input !== null && "reason" in input
+      ? input.reason
+      : undefined,
   );
 }
 
@@ -510,9 +537,10 @@ export async function convertLedgerInventoryToFrozen(
     );
     revalidateConversionPaths(parsed.data.ledgerId);
     return actionOk(data);
-  } catch {
-    return actionError(
-      "LEDGER_SAVE_FAILED",
+  } catch (error: unknown) {
+    return conversionFailure(
+      "inventory.conversion",
+      error,
       "냉동 전환에 실패했습니다. 다시 시도해 주세요.",
     );
   }
@@ -522,11 +550,7 @@ export async function convertHqLedgerInventoryToFrozen(
   input: unknown,
 ): Promise<ActionResult<InventoryStepData>> {
   const parsed = parseConversionInput(input);
-  const reason = hqReasonSchema.safeParse(
-    typeof input === "object" && input !== null && "reason" in input
-      ? input.reason
-      : undefined,
-  );
+  const reason = parseHqReason(input);
 
   if (!parsed.ok) return parsed;
   if (!reason.success) {
@@ -551,10 +575,352 @@ export async function convertHqLedgerInventoryToFrozen(
 
     if (result.ok) revalidateConversionPaths(parsed.data.ledgerId);
     return result;
-  } catch {
-    return actionError(
-      "LEDGER_SAVE_FAILED",
+  } catch (error: unknown) {
+    return conversionFailure(
+      "inventory.hq.conversion",
+      error,
       "냉동 전환에 실패했습니다. 다시 시도해 주세요.",
+    );
+  }
+}
+
+const conversionCancelFailedMessage =
+  "냉동 전환 취소에 실패했습니다. 다시 시도해 주세요.";
+
+// 전환을 기록 그대로 되돌린다: 원천 생물 재고에 전환 수량을 더하고 활냉 재고에서
+// 뺀 뒤, 전환·배분과 전환 lot 판매가를 지우고 FIFO를 다시 계산한다. 전환 후 활냉
+// 재고를 이미 줄였다면 음수가 되므로 막고 먼저 고치게 한다.
+async function cancelInventoryConversionInTx(
+  tx: Prisma.TransactionClient,
+  input: LedgerInventoryConversionCancelInput,
+  actor: ConversionActor,
+  editableStatuses: readonly DailyLedgerStatus[],
+): Promise<ActionResult<InventoryStepData>> {
+  const ledger = await tx.dailyLedger.findUnique({
+    where: { id: input.ledgerId },
+    select: {
+      id: true,
+      storeId: true,
+      closingDate: true,
+      status: true,
+      version: true,
+    },
+  });
+
+  if (ledger?.storeId !== input.storeId) {
+    return actionError("LEDGER_NOT_FOUND", "장부를 찾을 수 없습니다.");
+  }
+
+  if (getKstLedgerDateParam(ledger.closingDate) !== input.closingDate) {
+    return conversionError("장부 영업일을 확인해 주세요.", "closingDate");
+  }
+
+  if (
+    ledger.version !== input.version ||
+    !editableStatuses.includes(ledger.status)
+  ) {
+    return actionError(
+      "LEDGER_CONFLICT",
+      "다른 변경이 먼저 저장되었습니다. 새로고침 후 다시 시도해 주세요.",
+    );
+  }
+
+  const conversions = await tx.ledgerInventoryConversion.findMany({
+    where: { dailyLedgerId: ledger.id, sourceProductId: input.sourceProductId },
+    select: {
+      id: true,
+      targetProductId: true,
+      quantity: true,
+      allocations: { select: { id: true } },
+    },
+  });
+
+  if (conversions.length === 0) {
+    return conversionError("취소할 냉동 전환이 없습니다.", "sourceProductId");
+  }
+
+  // 활냉 품목 손실은 전환 입고분에서 나간 것이라 전환만 지우면 근거 없는 손실이 남는다.
+  const targetLoss = await tx.ledgerLossItem.findFirst({
+    where: {
+      dailyLedgerId: ledger.id,
+      productId: {
+        in: conversions.map((conversion) => conversion.targetProductId),
+      },
+    },
+    select: { productName: true },
+  });
+
+  if (targetLoss) {
+    return conversionError(
+      `${targetLoss.productName} 손실이 있어 전환을 되돌릴 수 없습니다. 손실을 먼저 지워 저장해 주세요.`,
+      "sourceProductId",
+    );
+  }
+
+  const deltaByProductId = new Map<string, number>();
+  const addDelta = (productId: string, delta: number) =>
+    deltaByProductId.set(
+      productId,
+      roundToTwoDecimals((deltaByProductId.get(productId) ?? 0) + delta),
+    );
+
+  for (const conversion of conversions) {
+    const quantity = decimalToNumber(conversion.quantity);
+    addDelta(input.sourceProductId, quantity);
+    addDelta(conversion.targetProductId, -quantity);
+  }
+
+  const items = await tx.ledgerInventoryItem.findMany({
+    where: {
+      dailyLedgerId: ledger.id,
+      productId: { in: [...deltaByProductId.keys()] },
+    },
+  });
+  const restored = items.map((item) => {
+    const before = decimalToNumber(item.currentQuantity ?? item.quantity ?? 0);
+
+    return {
+      item,
+      before,
+      after: roundToTwoDecimals(
+        before + (deltaByProductId.get(item.productId) ?? 0),
+      ),
+    };
+  });
+  const short = restored.find((entry) => entry.after < 0);
+
+  if (short) {
+    return conversionError(
+      `${short.item.productName} 재고가 ${short.before}개라 전환을 되돌릴 수 없습니다. ${short.item.productName} 재고를 먼저 고쳐 저장해 주세요.`,
+      "sourceProductId",
+    );
+  }
+
+  const updated = await tx.dailyLedger.updateMany({
+    where: {
+      id: ledger.id,
+      version: input.version,
+      status: { in: [...editableStatuses] },
+    },
+    data: { updatedById: actor.userId, version: { increment: 1 } },
+  });
+
+  if (updated.count !== 1) {
+    return actionError(
+      "LEDGER_CONFLICT",
+      "다른 변경이 먼저 저장되었습니다. 새로고침 후 다시 시도해 주세요.",
+    );
+  }
+
+  await tx.ledgerLotSalesPricePlan.deleteMany({
+    where: {
+      dailyLedgerId: ledger.id,
+      lotOriginKey: {
+        in: conversions.flatMap((conversion) =>
+          conversion.allocations.map(
+            (allocation) => `conversion:${allocation.id}`,
+          ),
+        ),
+      },
+    },
+  });
+  // 배분은 cascade로 지워지고, 그 배분을 가리키던 lot은 아래 FIFO 재계산이 다시 만든다.
+  await tx.ledgerInventoryConversion.deleteMany({
+    where: { id: { in: conversions.map((conversion) => conversion.id) } },
+  });
+
+  for (const { item, after } of restored) {
+    // 전환이 만든 활냉 행이 비면 지운다. 이월·매입이 있는 행은 수량만 되돌린다.
+    const createdByConversion =
+      item.carryoverSource === "CONVERSION" &&
+      decimalToNumber(item.previousQuantity) === 0 &&
+      decimalToNumber(item.purchasedQuantity) === 0;
+
+    if (
+      item.productId !== input.sourceProductId &&
+      createdByConversion &&
+      after === 0
+    ) {
+      await tx.ledgerInventoryItem.delete({ where: { id: item.id } });
+      continue;
+    }
+
+    await tx.ledgerInventoryItem.update({
+      where: { id: item.id },
+      data: {
+        currentQuantity: after,
+        quantity: after,
+        isModified: true,
+        updatedById: actor.userId,
+      },
+    });
+  }
+
+  // DESIGN.md D8: 되돌린 행의 수량 정정은 이 직접 수정으로 대체된다.
+  await supersedeCorrectionRecordsInTx(tx, {
+    dailyLedgerId: ledger.id,
+    targetTypes: ["INVENTORY_ROW"],
+    targetIds: restored.map(({ item }) => item.id),
+    fieldKeys: ["currentQuantity", "quantity"],
+  });
+  await refreshLedgerInventoryFifoLots(tx, ledger.id);
+  await reconcileLedgerInventoryAdjustments(tx, ledger.id, actor.userId);
+
+  const after = await getInventoryStepDataByLedgerIdInTx(tx, ledger.id);
+
+  if (!after) {
+    return actionError("LEDGER_NOT_FOUND", "장부를 찾을 수 없습니다.");
+  }
+
+  await writeAuditLog(tx, {
+    action: actor.auditAction,
+    targetType: "DailyLedger",
+    targetId: ledger.id,
+    actorId: actor.userId,
+    before: {
+      conversions: conversions.map((conversion) => ({
+        id: conversion.id,
+        targetProductId: conversion.targetProductId,
+        quantity: decimalToNumber(conversion.quantity),
+      })),
+      quantities: restored.map(({ item, before }) => ({
+        productId: item.productId,
+        quantity: before,
+      })),
+    },
+    after: withLedgerEditContext(
+      {
+        quantities: restored.map(({ item, after }) => ({
+          productId: item.productId,
+          quantity: after,
+        })),
+      },
+      {
+        ledgerStatusAtEdit: ledger.status,
+        closedEdit: ledger.status === "HEADQUARTERS_CLOSED",
+      },
+    ),
+    reason: actor.reason,
+  });
+
+  return actionOk(after);
+}
+
+function parseConversionCancelInput(input: unknown) {
+  const parsed = ledgerInventoryConversionCancelSchema.safeParse(input);
+
+  return parsed.success
+    ? actionOk(parsed.data)
+    : actionError<LedgerInventoryConversionCancelInput>(
+        "VALIDATION_ERROR",
+        "취소할 품목을 확인해 주세요.",
+        toFieldErrors(parsed.error),
+      );
+}
+
+export async function cancelLedgerInventoryFrozenConversion(
+  input: unknown,
+): Promise<ActionResult<StoreManagerInventoryStepData>> {
+  const access = ledgerInventoryStoreAccessSchema.safeParse(input);
+
+  if (!access.success) {
+    return actionError(
+      "VALIDATION_ERROR",
+      "지점을 확인해 주세요.",
+      toFieldErrors(access.error),
+    );
+  }
+
+  const actor = await requireStoreManagerLedgerEditAccess(access.data.storeId);
+  const parsed = parseConversionCancelInput(input);
+
+  if (!parsed.ok) return parsed;
+
+  const dateGuard = assertStoreManagerClosingDateIsToday(
+    parsed.data.closingDate,
+  );
+
+  if (!dateGuard.ok) {
+    return actionError(dateGuard.code, dateGuard.message);
+  }
+
+  try {
+    const result = await db.$transaction(
+      (tx) =>
+        cancelInventoryConversionInTx(
+          tx,
+          parsed.data,
+          {
+            userId: actor.user.id,
+            auditAction: "ledger.inventory.conversion_cancelled",
+            reason: null,
+          },
+          editableLedgerStatuses,
+        ),
+      { timeout: 60_000 },
+    );
+
+    if (!result.ok) return result;
+
+    const data = await db.$transaction((tx) =>
+      toStoreManagerInventoryStepDataInTx(
+        tx,
+        applyInventoryFormDisplayPolicy(result.data),
+      ),
+    );
+    revalidateConversionPaths(parsed.data.ledgerId);
+    return actionOk(data);
+  } catch (error: unknown) {
+    return conversionFailure(
+      "inventory.conversion.cancel",
+      error,
+      conversionCancelFailedMessage,
+    );
+  }
+}
+
+// 본사는 마감 편집 권한이 있으면 본사 마감 장부의 전환도 취소할 수 있다.
+export async function cancelHqLedgerInventoryFrozenConversion(
+  input: unknown,
+): Promise<ActionResult<InventoryStepData>> {
+  const parsed = parseConversionCancelInput(input);
+  const reason = parseHqReason(input);
+
+  if (!parsed.ok) return parsed;
+  if (!reason.success) {
+    return actionError("VALIDATION_ERROR", "본사 수정 사유를 입력해 주세요.", {
+      reason: reason.error.issues.map((issue) => issue.message),
+    });
+  }
+
+  const actor = await requireLedgerHqEditContext();
+  await requireHeadquartersStoreScope(parsed.data.storeId);
+
+  try {
+    const result = await db.$transaction(
+      (tx) =>
+        cancelInventoryConversionInTx(
+          tx,
+          parsed.data,
+          {
+            userId: actor.user.id,
+            auditAction: "ledger.hq.inventory.conversion_cancelled",
+            reason: reason.data,
+          },
+          getEditableLedgerStatusesForActor(actor),
+        ),
+      { timeout: 60_000 },
+    );
+
+    if (!result.ok) return result;
+
+    revalidateConversionPaths(parsed.data.ledgerId);
+    return actionOk(applyInventoryFormDisplayPolicy(result.data));
+  } catch (error: unknown) {
+    return conversionFailure(
+      "inventory.hq.conversion.cancel",
+      error,
+      conversionCancelFailedMessage,
     );
   }
 }

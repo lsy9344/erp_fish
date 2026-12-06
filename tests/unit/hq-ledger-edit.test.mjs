@@ -1183,7 +1183,7 @@ test("cost tabs merge synchronized metadata without replacing drafts", () => {
 test("loss and inventory sync only metadata exposed by their narrow responses", () => {
   const clients = [
     ["losses", "loss-step-client.tsx", 1],
-    ["inventory", "inventory-step-client.tsx", 3],
+    ["inventory", "inventory-step-client.tsx", 4],
   ];
 
   for (const [feature, fileName, expectedNotifications] of clients) {

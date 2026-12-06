@@ -225,6 +225,15 @@ export const ledgerInventoryConversionSchema =
       }),
   });
 
+// 냉동 전환 취소는 원천 생물 품목 단위로 그 장부의 전환을 모두 되돌린다.
+export const ledgerInventoryConversionCancelSchema =
+  ledgerMutationContextSchema.extend({
+    sourceProductId: z
+      .string()
+      .transform((value) => value.trim())
+      .pipe(z.string().min(1, productError)),
+  });
+
 export type LedgerInventoryInput = z.infer<typeof ledgerInventorySchema>;
 export type LedgerStoreManagerInventoryInput = z.infer<
   typeof ledgerStoreManagerInventorySchema
@@ -234,5 +243,8 @@ export type LedgerInventoryAdjustmentInput = z.infer<
 >;
 export type LedgerInventoryConversionInput = z.infer<
   typeof ledgerInventoryConversionSchema
+>;
+export type LedgerInventoryConversionCancelInput = z.infer<
+  typeof ledgerInventoryConversionCancelSchema
 >;
 export { toFieldErrors };

@@ -12,6 +12,7 @@ import {
   SearchIcon,
   SnowflakeIcon,
   Trash2Icon,
+  Undo2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -74,7 +75,10 @@ import {
   saveLedgerInventoryAdjustment,
   saveLedgerInventoryItems,
 } from "~/features/inventory/actions";
-import { convertLedgerInventoryToFrozen } from "~/features/inventory/conversion-actions";
+import {
+  cancelLedgerInventoryFrozenConversion,
+  convertLedgerInventoryToFrozen,
+} from "~/features/inventory/conversion-actions";
 import { getFrozenConversionAvailableQuantity } from "~/features/inventory/conversion-availability";
 import { toFrozenConversionProductName } from "~/features/inventory/conversion-product";
 import {
@@ -132,6 +136,9 @@ type InventoryStepClientProps = {
     input: unknown,
   ) => Promise<ActionResult<InventoryDisplayData>>;
   convertInventoryAction?: (
+    input: unknown,
+  ) => Promise<ActionResult<InventoryDisplayData>>;
+  cancelConversionAction?: (
     input: unknown,
   ) => Promise<ActionResult<InventoryDisplayData>>;
   ledgerLabel?: string;
@@ -475,6 +482,7 @@ export function InventoryStepClient({
   saveItemsAction = saveLedgerInventoryItems,
   saveAdjustmentAction = saveLedgerInventoryAdjustment,
   convertInventoryAction = convertLedgerInventoryToFrozen,
+  cancelConversionAction = cancelLedgerInventoryFrozenConversion,
   ledgerLabel = "오늘 장부",
   showStepNavigation = true,
   hqEditReasonRequired = false,
@@ -559,6 +567,11 @@ export function InventoryStepClient({
   const [conversionQuantityInput, setConversionQuantityInput] = useState("");
   const [conversionError, setConversionError] = useState<string | null>(null);
   const [isConverting, setIsConverting] = useState(false);
+  const [conversionCancelItem, setConversionCancelItem] =
+    useState<InventoryLineState | null>(null);
+  const [conversionCancelError, setConversionCancelError] = useState<
+    string | null
+  >(null);
   const saveConflict = useSaveConflictDialog();
   const hqEditReasonError = fieldErrors.reason?.[0];
 
@@ -604,6 +617,11 @@ export function InventoryStepClient({
   // 필수 수량 미입력은 saveCurrentDraft의 validateRequiredCurrentQuantities로 막고,
   // "다음 단계로" 버튼은 저장 성공 후에만 보이므로 그 경로에서도 이미 검증을 통과한다.
   const isDirty = !areInventoryLinesEqual(items, toLineState(data));
+  const conversionPreconditionMessage = isDirty
+    ? "바꾼 재고를 먼저 저장해 주세요."
+    : hqEditReasonRequired && !hqEditReason.trim()
+      ? "본사 수정 사유를 먼저 입력해 주세요."
+      : null;
   const conversionTargetProductName = conversionSourceItem
     ? toFrozenConversionProductName(conversionSourceItem.productName)
     : null;
@@ -1415,13 +1433,62 @@ export function InventoryStepClient({
   function openFrozenConversion(item: InventoryLineState) {
     setConversionSourceItem(item);
     setConversionQuantityInput("");
-    setConversionError(
-      isDirty
-        ? "바꾼 재고를 먼저 저장해 주세요."
-        : hqEditReasonRequired && !hqEditReason.trim()
-          ? "본사 수정 사유를 먼저 입력해 주세요."
-          : null,
-    );
+    setConversionError(conversionPreconditionMessage);
+  }
+
+  function openConversionCancel(item: InventoryLineState) {
+    setConversionCancelItem(item);
+    setConversionCancelError(conversionPreconditionMessage);
+  }
+
+  function closeConversionCancel() {
+    if (isConverting) return;
+    setConversionCancelItem(null);
+    setConversionCancelError(null);
+  }
+
+  async function handleConversionCancel() {
+    if (!conversionCancelItem) return;
+
+    if (conversionPreconditionMessage) {
+      setConversionCancelError(conversionPreconditionMessage);
+      if (!isDirty) hqEditReasonInputRef.current?.focus();
+      return;
+    }
+
+    setIsConverting(true);
+    setConversionCancelError(null);
+
+    try {
+      const result = await cancelConversionAction({
+        ledgerId: data.id,
+        storeId: data.storeId,
+        closingDate: getKstLedgerDateParam(data.closingDate),
+        version: data.version,
+        ledgerUpdatedAt: data.updatedAt,
+        sourceProductId: conversionCancelItem.productId,
+        ...(hqEditReasonRequired ? { reason: hqEditReason } : {}),
+      });
+
+      if (!result.ok) {
+        setConversionCancelError(result.error.message);
+        toast.error(result.error.message);
+        return;
+      }
+
+      setData(result.data);
+      setItems(toLineState(result.data));
+      setAddedManualIds(new Set());
+      notifyLedgerUpdated(result.data);
+      setResultMessage(
+        `${conversionCancelItem.productName} 냉동 전환을 취소했습니다.`,
+      );
+      setSaveReceipt(null);
+      setConversionCancelItem(null);
+      toast.success("냉동 전환을 취소했습니다.");
+    } finally {
+      setIsConverting(false);
+    }
   }
 
   function closeFrozenConversion() {
@@ -3208,10 +3275,33 @@ export function InventoryStepClient({
               >
                 {item.productCategory === "생물" ? (
                   <>
-                    <p className="text-muted-foreground min-w-0 text-xs leading-relaxed">
-                      현재 {formatQuantity(frozenConversionQuantity)} 중 일부를
-                      냉동으로 옮기기
-                    </p>
+                    {item.conversionOutQuantity > 0 ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`${item.productName} 냉동 전환 취소`}
+                        onClick={() => openConversionCancel(item)}
+                        disabled={
+                          isSaving ||
+                          isConverting ||
+                          isAdjustmentSavePending ||
+                          isOriginalEditBlocked
+                        }
+                        className="h-11 min-w-0 px-2 text-xs"
+                      >
+                        <Undo2Icon aria-hidden />
+                        전환 {formatQuantityValue(
+                          item.conversionOutQuantity,
+                        )}{" "}
+                        취소
+                      </Button>
+                    ) : (
+                      <p className="text-muted-foreground min-w-0 text-xs leading-relaxed">
+                        현재 {formatQuantity(frozenConversionQuantity)} 중
+                        일부를 냉동으로 옮기기
+                      </p>
+                    )}
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <span className="inline-flex shrink-0 rounded-md">
@@ -3723,6 +3813,53 @@ export function InventoryStepClient({
               >
                 <SnowflakeIcon aria-hidden />
                 {isConverting ? "옮기는 중..." : "냉동으로 옮기기"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog
+          open={conversionCancelItem !== null}
+          onOpenChange={(open) => {
+            if (!open) closeConversionCancel();
+          }}
+        >
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>냉동 전환 취소</DialogTitle>
+              <DialogDescription>
+                {conversionCancelItem?.productName ?? "생물 재고"}에서 냉동으로
+                옮긴{" "}
+                {formatQuantity(
+                  conversionCancelItem?.conversionOutQuantity ?? 0,
+                )}
+                를 생물 재고로 되돌립니다. 이 장부의 해당 품목 냉동 전환이 모두
+                취소됩니다.
+              </DialogDescription>
+            </DialogHeader>
+            {conversionCancelError ? (
+              <p className="text-destructive text-sm" role="alert">
+                {conversionCancelError}
+              </p>
+            ) : null}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={closeConversionCancel}
+                disabled={isConverting}
+                className="min-h-11"
+              >
+                닫기
+              </Button>
+              <Button
+                type="button"
+                onClick={() => void handleConversionCancel()}
+                disabled={isConverting}
+                className="min-h-11"
+              >
+                <Undo2Icon aria-hidden />
+                {isConverting ? "되돌리는 중..." : "전환 취소하기"}
               </Button>
             </DialogFooter>
           </DialogContent>

@@ -1492,6 +1492,264 @@ test("본사에서 첫 재고 저장 전에 냉동 전환해도 다른 전일 �
   }
 });
 
+async function seedTodayPurchase(
+  ledgerId: string,
+  product: Awaited<ReturnType<typeof seedProduct>>,
+  actorId: string,
+  quantity: number,
+  unitPrice = product.defaultUnitPrice,
+) {
+  await prisma.ledgerPurchaseItem.create({
+    data: {
+      id: randomUUID(),
+      lotOriginKey: `conversion-e2e-${product.id}`,
+      dailyLedgerId: ledgerId,
+      productId: product.id,
+      sourceType: "MANUAL",
+      productName: product.name,
+      productCategory: product.category,
+      productSpec: product.spec,
+      unitPrice,
+      quantity,
+      amount: quantity * unitPrice,
+      createdById: actorId,
+      updatedById: actorId,
+    },
+  });
+}
+
+async function convertToFrozen(
+  page: Page,
+  scope: Page | ReturnType<Page["locator"]>,
+  productName: string,
+  quantity: number,
+) {
+  await scope
+    .locator("tr")
+    .filter({ has: page.getByText(productName, { exact: true }) })
+    .getByRole("button", { name: /일부 냉동 전환/ })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "일부 냉동 전환" });
+  await dialog.getByLabel("냉동 전환 수량").fill(String(quantity));
+  await dialog.getByRole("button", { name: "냉동으로 옮기기" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    page.getByText(new RegExp(`${quantity}개를 냉동 재고로 옮겼습니다`)),
+  ).toBeVisible();
+}
+
+// 2026-12-06 안양·못골: 가장 오래된 입고분을 전환한 뒤 당일재고를 줄이면 판매가
+// 전환 lot을 먼저 가져가 저장이 실패했다.
+test("가장 오래된 입고분을 냉동 전환한 뒤 당일재고를 줄여도 저장된다", async ({
+  page,
+}) => {
+  await login(page);
+  const actorId = await getHeadquartersUserId();
+  const product = await seedProduct(
+    "스토리2-5 전환 후 판매 참조기",
+    "생물",
+    10_000,
+  );
+  const previousLedger = await upsertLedger(
+    getPreviousKstMidnight(),
+    actorId,
+    "HEADQUARTERS_CLOSED",
+  );
+  await prisma.ledgerInventoryItem.create({
+    data: {
+      dailyLedgerId: previousLedger.id,
+      productId: product.id,
+      productName: product.name,
+      productCategory: product.category,
+      productSpec: product.spec,
+      unitPrice: product.defaultUnitPrice,
+      previousQuantity: 3,
+      currentQuantity: 3,
+      quantity: 3,
+      inventoryAmount: 30_000,
+      createdById: actorId,
+      updatedById: actorId,
+    },
+  });
+  const ledger = await upsertLedger(getTodayKstMidnight(), actorId);
+  await seedTodayPurchase(ledger.id, product, actorId, 8, 12_000);
+  await markLossStepReviewed(ledger.id, actorId);
+
+  await page.goto(`/app/store-entry/inventory?storeId=${STORY_STORE_ID}`);
+  await convertToFrozen(page, page, product.name, 3);
+
+  await page.getByLabel(`${product.name} 당일재고`, { exact: true }).fill("7");
+  await fillVisiblePlannedUnitPrices(page);
+  await page.getByRole("button", { name: "저장", exact: true }).click();
+  await expectInventorySaveSucceeded(page);
+
+  const sourceItem = await prisma.ledgerInventoryItem.findUnique({
+    where: {
+      dailyLedgerId_productId: {
+        dailyLedgerId: ledger.id,
+        productId: product.id,
+      },
+    },
+    select: { currentQuantity: true, conversionOutQuantity: true },
+  });
+  expect(Number(sourceItem?.currentQuantity)).toBe(7);
+  expect(Number(sourceItem?.conversionOutQuantity)).toBe(3);
+});
+
+test("지점장이 냉동 전환을 취소하면 생물 재고가 돌아오고 활냉 행이 사라진다", async ({
+  page,
+}) => {
+  await login(page);
+  const actorId = await getHeadquartersUserId();
+  const product = await seedProduct("스토리2-5 전환 취소 광어", "생물", 10_000);
+  const ledger = await upsertLedger(getTodayKstMidnight(), actorId);
+  await seedTodayPurchase(ledger.id, product, actorId, 8);
+  await markLossStepReviewed(ledger.id, actorId);
+
+  await page.goto(`/app/store-entry/inventory?storeId=${STORY_STORE_ID}`);
+  await convertToFrozen(page, page, product.name, 3);
+
+  await page
+    .getByRole("button", { name: `${product.name} 냉동 전환 취소` })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "냉동 전환 취소" });
+  await dialog.getByRole("button", { name: "전환 취소하기" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    page.getByText(`${product.name} 냉동 전환을 취소했습니다.`),
+  ).toBeVisible();
+  await expect(
+    page.getByText(`활냉)${product.name}`, { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: `${product.name} 일부 냉동 전환` }),
+  ).toBeEnabled();
+
+  const [conversions, items] = await Promise.all([
+    prisma.ledgerInventoryConversion.count({
+      where: { dailyLedgerId: ledger.id },
+    }),
+    prisma.ledgerInventoryItem.findMany({
+      where: { dailyLedgerId: ledger.id },
+      select: { productName: true, currentQuantity: true },
+    }),
+  ]);
+  expect(conversions).toBe(0);
+  expect(
+    items.map((item) => [item.productName, Number(item.currentQuantity)]),
+  ).toEqual([[product.name, 8]]);
+});
+
+test("본사는 본사 마감 장부의 냉동 전환을 사유와 함께 취소할 수 있다", async ({
+  page,
+}) => {
+  const actorId = await getHeadquartersUserId();
+  const product = await seedProduct(
+    "스토리2-5 마감 전환 취소 참조기",
+    "생물",
+    10_000,
+  );
+  const ledger = await upsertLedger(getTodayKstMidnight(), actorId);
+  await seedTodayPurchase(ledger.id, product, actorId, 8);
+  await markLossStepReviewed(ledger.id, actorId);
+
+  await loginAsHq(page);
+  await page.goto(`/app/ledgers/${ledger.id}`);
+  const inventoryTab = page.getByRole("tab", { name: "재고" });
+  await inventoryTab.click();
+  const inventoryPanel = page.locator('[data-ledger-detail-panel="inventory"]');
+  await inventoryPanel
+    .getByLabel("본사 수정 사유")
+    .fill("참조기 일부 냉동 전환");
+  await convertToFrozen(page, inventoryPanel, product.name, 2);
+
+  // 지점 제출로 본사 마감된 상태(못골)를 만든다.
+  await prisma.dailyLedger.update({
+    where: { id: ledger.id },
+    data: { status: "HEADQUARTERS_CLOSED" },
+  });
+  await page.reload();
+  await inventoryTab.click();
+  await inventoryPanel.getByLabel("본사 수정 사유").fill("전환 잘못 입력");
+  await inventoryPanel
+    .getByRole("button", { name: `${product.name} 냉동 전환 취소` })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "냉동 전환 취소" });
+  await dialog.getByRole("button", { name: "전환 취소하기" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    page.getByText(`${product.name} 냉동 전환을 취소했습니다.`),
+  ).toBeVisible();
+  await expect(
+    inventoryPanel.getByLabel(`${product.name} 당일재고`, { exact: true }),
+  ).toHaveValue("8");
+
+  const [after, conversions, audit] = await Promise.all([
+    prisma.dailyLedger.findUniqueOrThrow({
+      where: { id: ledger.id },
+      select: { status: true },
+    }),
+    prisma.ledgerInventoryConversion.count({
+      where: { dailyLedgerId: ledger.id },
+    }),
+    prisma.auditLog.findFirst({
+      where: {
+        action: "ledger.hq.inventory.conversion_cancelled",
+        targetId: ledger.id,
+      },
+      select: { reason: true, after: true },
+    }),
+  ]);
+  expect(after.status).toBe("HEADQUARTERS_CLOSED");
+  expect(conversions).toBe(0);
+  expect(audit?.reason).toBe("전환 잘못 입력");
+  expect(audit?.after).toMatchObject({
+    ledgerStatusAtEdit: "HEADQUARTERS_CLOSED",
+    closedEdit: true,
+  });
+});
+
+test("활냉 재고를 전환 수량보다 줄였으면 냉동 전환 취소를 막고 이유를 보여준다", async ({
+  page,
+}) => {
+  await login(page);
+  const actorId = await getHeadquartersUserId();
+  const product = await seedProduct(
+    "스토리2-5 판매 후 취소 광어",
+    "생물",
+    10_000,
+  );
+  const ledger = await upsertLedger(getTodayKstMidnight(), actorId);
+  await seedTodayPurchase(ledger.id, product, actorId, 8);
+  await markLossStepReviewed(ledger.id, actorId);
+
+  await page.goto(`/app/store-entry/inventory?storeId=${STORY_STORE_ID}`);
+  await convertToFrozen(page, page, product.name, 3);
+
+  const frozenName = `활냉)${product.name}`;
+  await page.getByLabel(`${frozenName} 당일재고`, { exact: true }).fill("1");
+  await fillVisiblePlannedUnitPrices(page);
+  await page.getByRole("button", { name: "저장", exact: true }).click();
+  await expectInventorySaveSucceeded(page);
+
+  await page
+    .getByRole("button", { name: `${product.name} 냉동 전환 취소` })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "냉동 전환 취소" });
+  await dialog.getByRole("button", { name: "전환 취소하기" }).click();
+  await expect(
+    dialog.getByRole("alert").filter({
+      hasText: `${frozenName} 재고가 1개라 전환을 되돌릴 수 없습니다.`,
+    }),
+  ).toBeVisible();
+
+  expect(
+    await prisma.ledgerInventoryConversion.count({
+      where: { dailyLedgerId: ledger.id },
+    }),
+  ).toBe(1);
+});
+
 test("재고 행에 가격이 다른 입고분을 날짜와 단가별로 표시한다", async ({
   page,
 }) => {
