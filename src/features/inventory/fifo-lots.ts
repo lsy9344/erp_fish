@@ -259,6 +259,49 @@ export function calculateFifoLotSnapshots({
 
   const lossQuantityByLot = sourceLots.map(() => 0);
   const availableAfterLoss = sourceLots.map((lot) => lot.quantity);
+  const conversionOutQuantityByLot = sourceLots.map(() => 0);
+  const conversionOutAmountByLot = sourceLots.map(() => 0);
+
+  // 전환 배분은 전환 시점에 원천 lot과 원가가 확정된다(ADR 0001). 손실·판매가 그 lot을
+  // 먼저 소진하면 재배분할 수 없어 저장이 막히므로(2026-12-06 안양/못골), 자기 lot에서
+  // 가장 먼저 확보하고 손실·판매는 남은 수량에서 FIFO로 나눈다.
+  for (const conversion of conversionOuts) {
+    let remainingConversion = roundToTwoDecimals(
+      Math.max(0, conversion.quantity),
+    );
+
+    for (
+      let index = 0;
+      index < sourceLots.length && remainingConversion > 0;
+      index++
+    ) {
+      if (sourceLots[index]?.lotOriginKey !== conversion.sourceLotOriginKey) {
+        continue;
+      }
+
+      const allocatedQuantity = roundToTwoDecimals(
+        Math.min(availableAfterLoss[index] ?? 0, remainingConversion),
+      );
+      availableAfterLoss[index] = roundToTwoDecimals(
+        (availableAfterLoss[index] ?? 0) - allocatedQuantity,
+      );
+      conversionOutQuantityByLot[index] = roundToTwoDecimals(
+        (conversionOutQuantityByLot[index] ?? 0) + allocatedQuantity,
+      );
+      conversionOutAmountByLot[index] = addBoundedAmount(
+        conversionOutAmountByLot[index] ?? 0,
+        conversion.costAmount,
+      );
+      remainingConversion = roundToTwoDecimals(
+        remainingConversion - allocatedQuantity,
+      );
+    }
+
+    if (remainingConversion > 0) {
+      throw new Error("FIFO_CONVERSION_ALLOCATION_UNAVAILABLE");
+    }
+  }
+
   const lossAllocations: FifoLossLotAllocation[] = [];
   let lossLotIndex = 0;
 
@@ -333,13 +376,15 @@ export function calculateFifoLotSnapshots({
     });
     lossQuantityByLot.push(0);
     availableAfterLoss.push(adjustmentQuantity);
+    conversionOutQuantityByLot.push(0);
+    conversionOutAmountByLot.push(0);
   }
 
+  // availableAfterLoss는 이미 전환 확보분을 뺀 수량이다.
   let quantityToSell = roundToTwoDecimals(
     Math.max(
       0,
       availableAfterLoss.reduce((sum, quantity) => sum + quantity, 0) -
-        requestedConversionOutQuantity -
         closingQuantity,
     ),
   );
@@ -358,46 +403,6 @@ export function calculateFifoLotSnapshots({
       (availableAfterLoss[index] ?? 0) - soldQuantity,
     );
     quantityToSell = roundToTwoDecimals(quantityToSell - soldQuantity);
-  }
-
-  const conversionOutQuantityByLot = sourceLots.map(() => 0);
-  const conversionOutAmountByLot = sourceLots.map(() => 0);
-
-  for (const conversion of conversionOuts) {
-    let remainingConversion = roundToTwoDecimals(
-      Math.max(0, conversion.quantity),
-    );
-
-    for (
-      let index = 0;
-      index < sourceLots.length && remainingConversion > 0;
-      index++
-    ) {
-      if (sourceLots[index]?.lotOriginKey !== conversion.sourceLotOriginKey) {
-        continue;
-      }
-
-      const allocatedQuantity = roundToTwoDecimals(
-        Math.min(availableAfterLoss[index] ?? 0, remainingConversion),
-      );
-      availableAfterLoss[index] = roundToTwoDecimals(
-        (availableAfterLoss[index] ?? 0) - allocatedQuantity,
-      );
-      conversionOutQuantityByLot[index] = roundToTwoDecimals(
-        (conversionOutQuantityByLot[index] ?? 0) + allocatedQuantity,
-      );
-      conversionOutAmountByLot[index] = addBoundedAmount(
-        conversionOutAmountByLot[index] ?? 0,
-        conversion.costAmount,
-      );
-      remainingConversion = roundToTwoDecimals(
-        remainingConversion - allocatedQuantity,
-      );
-    }
-
-    if (remainingConversion > 0) {
-      throw new Error("FIFO_CONVERSION_ALLOCATION_UNAVAILABLE");
-    }
   }
 
   let consumedAmount = 0;

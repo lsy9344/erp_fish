@@ -1118,6 +1118,72 @@ test("partial cold conversion moves FIFO quantity and cost without creating a sa
   assert.equal(target.lots[0].sourceConversionAllocationId, "allocation-1");
 });
 
+test("cold conversion from the oldest lot keeps its lot when stock is lowered afterwards", async () => {
+  // 2026-12-06 안양: 재고 입력 전 활냉 전환이 가장 오래된 lot 3개를 가져갔고, 이후
+  // 당일재고를 8보다 낮추면 판매가 그 lot을 먼저 소진해 FIFO_CONVERSION_ALLOCATION_UNAVAILABLE로
+  // 저장이 막혔다. 전환 배분은 판매·손실보다 먼저 자기 lot에서 확보되어야 한다.
+  const fifoPath = assertProjectFile(
+    "src",
+    "features",
+    "inventory",
+    "fifo-lots.ts",
+  );
+  const { calculateFifoLotSnapshots } = await import(
+    pathToFileURL(fifoPath).href
+  );
+  const input = {
+    previousLots: [
+      {
+        lotOriginKey: "old",
+        sourceType: "PURCHASE",
+        sourceLedgerId: "previous-ledger",
+        sourcePurchaseItemId: null,
+        sourceConversionAllocationId: null,
+        sourceBusinessDate: new Date("2026-12-05T00:00:00.000Z"),
+        unitPrice: 80_000,
+        remainingQuantity: 3,
+        remainingAmount: 240_000,
+      },
+    ],
+    legacyOpening: { lotOriginKey: "legacy", unitPrice: 80_000, quantity: 3 },
+    purchases: [
+      {
+        id: "purchase-1",
+        lotOriginKey: "new",
+        unitPrice: 137_000,
+        quantity: 8,
+      },
+    ],
+    conversionOuts: [
+      {
+        allocationId: "allocation-1",
+        sourceLotOriginKey: "old",
+        quantity: 3,
+        costAmount: 240_000,
+      },
+    ],
+  };
+
+  const sold = calculateFifoLotSnapshots({ ...input, closingQuantity: 7 });
+
+  assert.equal(sold.lots[0].conversionOutQuantity, 3);
+  assert.equal(sold.lots[0].soldQuantity, 0);
+  assert.equal(sold.lots[1].soldQuantity, 1);
+  assert.equal(sold.lots[1].remainingQuantity, 7);
+  assert.equal(sold.conversionOutAmount, 240_000);
+  assert.equal(sold.soldAmount, 137_000);
+
+  const lost = calculateFifoLotSnapshots({
+    ...input,
+    losses: [{ id: "loss-1", quantity: 1 }],
+    closingQuantity: 7,
+  });
+
+  assert.equal(lost.lots[0].conversionOutQuantity, 3);
+  assert.equal(lost.lots[1].lossQuantity, 1);
+  assert.equal(lost.lots[1].remainingQuantity, 7);
+});
+
 test("fractional cold conversion preserves every won across source and target lots", async () => {
   const fifoPath = assertProjectFile(
     "src",

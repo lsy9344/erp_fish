@@ -693,7 +693,9 @@ export async function saveHqLedgerInventoryItems(
     }
 
     return result;
-  } catch {
+  } catch (error: unknown) {
+    // 2026-12-06 본사 재고 저장 실패가 로그 없이 일반 문구로만 끝나 추적이 안 됐다.
+    console.error(`[inventory.hq.save] failed ledger=${ledgerId}`, error);
     return mapHqActionError();
   }
 }
@@ -1004,7 +1006,9 @@ export async function saveHqLedgerInventoryAdjustment(
     }
 
     return result;
-  } catch {
+  } catch (error: unknown) {
+    // 2026-12-06 본사 재고 저장 실패가 로그 없이 일반 문구로만 끝나 추적이 안 됐다.
+    console.error(`[inventory.hq.adjustment] failed ledger=${ledgerId}`, error);
     return mapHqActionError();
   }
 }
