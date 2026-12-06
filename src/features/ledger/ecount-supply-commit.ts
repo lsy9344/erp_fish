@@ -13,6 +13,7 @@ import {
   type EcountImportBatchDetail,
 } from "~/features/ledger/ecount-supply-queries";
 import { actionError, actionOk, type ActionResult } from "~/lib/action-result";
+import { toInventoryFlowActionError } from "~/features/inventory/inventory-flow-error";
 import { decimalToNumber } from "~/lib/decimal";
 import { writeAuditLog } from "~/server/audit";
 import { requireEcountUploadCommitAccess } from "~/server/authz";
@@ -205,6 +206,13 @@ export async function commitEcountSupplyImport(
       return actionError("VALIDATION_ERROR", error.message, {
         file: [error.message],
       });
+    }
+
+    const flowError = toInventoryFlowActionError(error);
+
+    if (flowError) {
+      console.error(`[ecount.commit] failed batch=${batchId}`, error);
+      return flowError;
     }
 
     throw error;

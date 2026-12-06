@@ -7,6 +7,7 @@ import {
   type ActionConflictValue,
   type ActionResult,
 } from "~/lib/action-result";
+import { toInventoryFlowActionError } from "~/features/inventory/inventory-flow-error";
 import {
   reconcileLedgerInventoryAdjustments,
   syncLedgerInventoryPurchasedQuantitiesInTx,
@@ -279,10 +280,13 @@ function parseLedgerSubmitInput(
   return actionOk(parsed.data);
 }
 
-function mapStoreActionError(): ActionResult<never> {
-  return actionError(
-    "LEDGER_SAVE_FAILED",
-    "저장에 실패했습니다. 다시 시도해 주세요.",
+function mapStoreActionError(error: unknown): ActionResult<never> {
+  return (
+    toInventoryFlowActionError(error) ??
+    actionError(
+      "LEDGER_SAVE_FAILED",
+      "저장에 실패했습니다. 다시 시도해 주세요.",
+    )
   );
 }
 
@@ -902,7 +906,7 @@ export async function saveLedgerSalesPayment(
       return actionError(error.code, error.message);
     }
 
-    return mapStoreActionError();
+    return mapStoreActionError(error);
   }
 }
 
@@ -1023,7 +1027,7 @@ export async function saveLedgerExpenses(
       return actionError(error.code, error.message);
     }
 
-    return mapStoreActionError();
+    return mapStoreActionError(error);
   }
 }
 
@@ -1425,7 +1429,7 @@ export async function saveLedgerPurchases(
       return actionError(error.code, error.message);
     }
 
-    return mapStoreActionError();
+    return mapStoreActionError(error);
   }
 }
 
@@ -1518,7 +1522,7 @@ export async function saveLedgerWorkInfo(
       return actionError(error.code, error.message);
     }
 
-    return mapStoreActionError();
+    return mapStoreActionError(error);
   }
 }
 
@@ -1681,6 +1685,6 @@ export async function saveLedgerLaborInfo(
       );
     }
 
-    return mapStoreActionError();
+    return mapStoreActionError(error);
   }
 }

@@ -12,6 +12,7 @@ import {
   isValidKrwInteger,
 } from "~/features/losses/amount";
 import { actionError, actionOk, type ActionResult } from "~/lib/action-result";
+import { toInventoryFlowActionError } from "~/features/inventory/inventory-flow-error";
 import {
   getLedgerConflictMetaInTx,
   ledgerConflictErrorFromMeta,
@@ -278,10 +279,14 @@ function revalidateHqLossPaths(ledgerId: string) {
   revalidateDashboardAndReports();
 }
 
-function mapHqActionError(): ActionResult<never> {
-  return actionError(
-    "LEDGER_SAVE_FAILED",
-    "저장에 실패했습니다. 다시 시도해 주세요.",
+function mapHqActionError(error: unknown): ActionResult<never> {
+  console.error("[losses.hq.save] failed", error);
+  return (
+    toInventoryFlowActionError(error) ??
+    actionError(
+      "LEDGER_SAVE_FAILED",
+      "저장에 실패했습니다. 다시 시도해 주세요.",
+    )
   );
 }
 
@@ -783,7 +788,7 @@ export async function saveHqLedgerLosses(
     }
 
     return result;
-  } catch {
-    return mapHqActionError();
+  } catch (error: unknown) {
+    return mapHqActionError(error);
   }
 }

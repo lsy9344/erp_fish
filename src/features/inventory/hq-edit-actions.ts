@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import type { Prisma } from "../../../generated/prisma";
 import { actionError, actionOk, type ActionResult } from "~/lib/action-result";
+import { toInventoryFlowActionError } from "~/features/inventory/inventory-flow-error";
 import { withLedgerEditContext, writeAuditLog } from "~/server/audit";
 import {
   requireLedgerHqEditContext,
@@ -133,10 +134,13 @@ function revalidateHqInventoryPaths(ledgerId: string) {
   revalidateDashboardAndReports();
 }
 
-function mapHqActionError(): ActionResult<never> {
-  return actionError(
-    "LEDGER_SAVE_FAILED",
-    "저장에 실패했습니다. 다시 시도해 주세요.",
+function mapHqActionError(error: unknown): ActionResult<never> {
+  return (
+    toInventoryFlowActionError(error) ??
+    actionError(
+      "LEDGER_SAVE_FAILED",
+      "저장에 실패했습니다. 다시 시도해 주세요.",
+    )
   );
 }
 
@@ -696,7 +700,7 @@ export async function saveHqLedgerInventoryItems(
   } catch (error: unknown) {
     // 2026-12-06 본사 재고 저장 실패가 로그 없이 일반 문구로만 끝나 추적이 안 됐다.
     console.error(`[inventory.hq.save] failed ledger=${ledgerId}`, error);
-    return mapHqActionError();
+    return mapHqActionError(error);
   }
 }
 
@@ -1009,6 +1013,6 @@ export async function saveHqLedgerInventoryAdjustment(
   } catch (error: unknown) {
     // 2026-12-06 본사 재고 저장 실패가 로그 없이 일반 문구로만 끝나 추적이 안 됐다.
     console.error(`[inventory.hq.adjustment] failed ledger=${ledgerId}`, error);
-    return mapHqActionError();
+    return mapHqActionError(error);
   }
 }

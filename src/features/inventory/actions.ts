@@ -1,6 +1,7 @@
 "use server";
 
 import { actionError, actionOk, type ActionResult } from "~/lib/action-result";
+import { toInventoryFlowActionError } from "~/features/inventory/inventory-flow-error";
 import {
   assertStoreManagerClosingDateIsToday,
   getKstBusinessDate,
@@ -223,10 +224,13 @@ function parseLedgerInventoryStoreAccessInput(
   return actionOk(parsed.data);
 }
 
-function mapStoreActionError(): ActionResult<never> {
-  return actionError(
-    "LEDGER_SAVE_FAILED",
-    "저장에 실패했습니다. 다시 시도해 주세요.",
+function mapStoreActionError(error: unknown): ActionResult<never> {
+  return (
+    toInventoryFlowActionError(error) ??
+    actionError(
+      "LEDGER_SAVE_FAILED",
+      "저장에 실패했습니다. 다시 시도해 주세요.",
+    )
   );
 }
 
@@ -770,7 +774,7 @@ export async function saveLedgerInventoryItems(
       `[inventory.save] failed ledger=${parsed.data.ledgerId} items=${parsed.data.items.length}`,
       error,
     );
-    return mapStoreActionError();
+    return mapStoreActionError(error);
   }
 }
 

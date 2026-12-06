@@ -19,6 +19,7 @@ import {
   type ActionConflictValue,
   type ActionResult,
 } from "~/lib/action-result";
+import { toInventoryFlowActionError } from "~/features/inventory/inventory-flow-error";
 import { decimalToNumber } from "~/lib/decimal";
 import {
   consumeStoredPurchaseQuantity,
@@ -178,10 +179,14 @@ function takeExistingLaborAmount(
   return queue?.length ? queue.shift() : undefined;
 }
 
-function mapHqActionError(): ActionResult<never> {
-  return actionError(
-    "LEDGER_SAVE_FAILED",
-    "저장에 실패했습니다. 다시 시도해 주세요.",
+function mapHqActionError(error: unknown): ActionResult<never> {
+  console.error("[ledger.hq.save] failed", error);
+  return (
+    toInventoryFlowActionError(error) ??
+    actionError(
+      "LEDGER_SAVE_FAILED",
+      "저장에 실패했습니다. 다시 시도해 주세요.",
+    )
   );
 }
 
@@ -609,8 +614,8 @@ export async function saveHqLedgerSalesPayment(
     }
 
     return result;
-  } catch {
-    return mapHqActionError();
+  } catch (error: unknown) {
+    return mapHqActionError(error);
   }
 }
 
@@ -737,8 +742,8 @@ export async function saveHqLedgerExpenses(
     }
 
     return result;
-  } catch {
-    return mapHqActionError();
+  } catch (error: unknown) {
+    return mapHqActionError(error);
   }
 }
 
@@ -1220,8 +1225,8 @@ export async function saveHqLedgerPurchases(
     }
 
     return result;
-  } catch {
-    return mapHqActionError();
+  } catch (error: unknown) {
+    return mapHqActionError(error);
   }
 }
 
@@ -1323,8 +1328,8 @@ export async function saveHqLedgerWorkInfo(
     }
 
     return result;
-  } catch {
-    return mapHqActionError();
+  } catch (error: unknown) {
+    return mapHqActionError(error);
   }
 }
 
@@ -1475,7 +1480,7 @@ export async function saveHqLedgerLaborInfo(
     }
 
     return result;
-  } catch {
-    return mapHqActionError();
+  } catch (error: unknown) {
+    return mapHqActionError(error);
   }
 }

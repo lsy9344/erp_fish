@@ -1,6 +1,7 @@
 "use server";
 
 import { actionError, actionOk, type ActionResult } from "~/lib/action-result";
+import { toInventoryFlowActionError } from "~/features/inventory/inventory-flow-error";
 import { calculatePlannedPriceLossAmount } from "~/features/losses/amount";
 import { reconcileLedgerInventoryAdjustments } from "~/features/inventory/adjustment-reconciliation";
 import { refreshLedgerInventoryFifoLots } from "~/features/inventory/fifo-lots";
@@ -75,10 +76,14 @@ function parseLedgerLossesStoreAccessInput(
   return actionOk(parsed.data);
 }
 
-function mapStoreActionError(): ActionResult<never> {
-  return actionError(
-    "LEDGER_SAVE_FAILED",
-    "저장에 실패했습니다. 다시 시도해 주세요.",
+function mapStoreActionError(error: unknown): ActionResult<never> {
+  console.error("[losses.save] failed", error);
+  return (
+    toInventoryFlowActionError(error) ??
+    actionError(
+      "LEDGER_SAVE_FAILED",
+      "저장에 실패했습니다. 다시 시도해 주세요.",
+    )
   );
 }
 
@@ -563,7 +568,7 @@ export async function saveLedgerLosses(
     revalidateLossPaths();
 
     return result;
-  } catch {
-    return mapStoreActionError();
+  } catch (error: unknown) {
+    return mapStoreActionError(error);
   }
 }
