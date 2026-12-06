@@ -1184,6 +1184,91 @@ test("cold conversion from the oldest lot keeps its lot when stock is lowered af
   assert.equal(lost.lots[1].remainingQuantity, 7);
 });
 
+test("cold conversion from the unknown-source adjustment lot still recomputes", async () => {
+  // 전일·매입 근거 없이 입력한 재고는 근거 미상 보정 lot(…:adjustment)이 되고, 그 lot은
+  // 마감 수량으로 다시 만들어진다. 전환 확보를 손실 앞에 둘 때 이 lot을 놓치면 안 된다.
+  const fifoPath = assertProjectFile(
+    "src",
+    "features",
+    "inventory",
+    "fifo-lots.ts",
+  );
+  const { calculateFifoLotSnapshots } = await import(
+    pathToFileURL(fifoPath).href
+  );
+
+  const onlyAdjustment = calculateFifoLotSnapshots({
+    previousLots: [],
+    legacyOpening: { lotOriginKey: "legacy", unitPrice: 10_000, quantity: 0 },
+    purchases: [],
+    conversionOuts: [
+      {
+        allocationId: "allocation-1",
+        sourceLotOriginKey: "legacy:adjustment",
+        quantity: 3,
+        costAmount: 30_000,
+      },
+    ],
+    closingQuantity: 7,
+  });
+
+  assert.equal(onlyAdjustment.lots.length, 1);
+  assert.equal(onlyAdjustment.lots[0].lotOriginKey, "legacy:adjustment");
+  assert.equal(onlyAdjustment.lots[0].originalQuantity, 10);
+  assert.equal(onlyAdjustment.lots[0].conversionOutQuantity, 3);
+  assert.equal(onlyAdjustment.lots[0].soldQuantity, 0);
+  assert.equal(onlyAdjustment.lots[0].remainingQuantity, 7);
+  assert.equal(onlyAdjustment.conversionOutAmount, 30_000);
+
+  const carryoverAndAdjustment = calculateFifoLotSnapshots({
+    previousLots: [
+      {
+        lotOriginKey: "old",
+        sourceType: "PURCHASE",
+        sourceLedgerId: "previous-ledger",
+        sourcePurchaseItemId: null,
+        sourceConversionAllocationId: null,
+        sourceBusinessDate: new Date("2026-12-05T00:00:00.000Z"),
+        unitPrice: 10_000,
+        remainingQuantity: 3,
+        remainingAmount: 30_000,
+      },
+    ],
+    legacyOpening: { lotOriginKey: "legacy", unitPrice: 10_000, quantity: 3 },
+    purchases: [],
+    conversionOuts: [
+      {
+        allocationId: "allocation-1",
+        sourceLotOriginKey: "old",
+        quantity: 3,
+        costAmount: 30_000,
+      },
+      {
+        allocationId: "allocation-2",
+        sourceLotOriginKey: "legacy:adjustment",
+        quantity: 2,
+        costAmount: 20_000,
+      },
+    ],
+    closingQuantity: 5,
+  });
+
+  assert.deepEqual(
+    carryoverAndAdjustment.lots.map((lot) => [
+      lot.lotOriginKey,
+      lot.originalQuantity,
+      lot.conversionOutQuantity,
+      lot.soldQuantity,
+      lot.remainingQuantity,
+    ]),
+    [
+      ["old", 3, 3, 0, 0],
+      ["legacy:adjustment", 7, 2, 0, 5],
+    ],
+  );
+  assert.equal(carryoverAndAdjustment.conversionOutAmount, 50_000);
+});
+
 test("fractional cold conversion preserves every won across source and target lots", async () => {
   const fifoPath = assertProjectFile(
     "src",

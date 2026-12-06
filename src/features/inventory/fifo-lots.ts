@@ -264,43 +264,51 @@ export function calculateFifoLotSnapshots({
 
   // 전환 배분은 전환 시점에 원천 lot과 원가가 확정된다(ADR 0001). 손실·판매가 그 lot을
   // 먼저 소진하면 재배분할 수 없어 저장이 막히므로(2026-12-06 안양/못골), 자기 lot에서
-  // 가장 먼저 확보하고 손실·판매는 남은 수량에서 FIFO로 나눈다.
-  for (const conversion of conversionOuts) {
-    let remainingConversion = roundToTwoDecimals(
-      Math.max(0, conversion.quantity),
-    );
+  // 가장 먼저 확보하고 손실·판매는 남은 수량에서 FIFO로 나눈다. 근거 미상 보정 lot은
+  // 손실 뒤에 만들어지므로 그 lot에서 한 전환은 보정 lot을 만든 뒤 한 번 더 확보한다.
+  const unreservedConversionQuantity = conversionOuts.map((conversion) =>
+    roundToTwoDecimals(Math.max(0, conversion.quantity)),
+  );
+  const reserveConversionLots = () => {
+    conversionOuts.forEach((conversion, conversionIndex) => {
+      for (
+        let index = 0;
+        index < sourceLots.length &&
+        (unreservedConversionQuantity[conversionIndex] ?? 0) > 0;
+        index++
+      ) {
+        if (sourceLots[index]?.lotOriginKey !== conversion.sourceLotOriginKey) {
+          continue;
+        }
 
-    for (
-      let index = 0;
-      index < sourceLots.length && remainingConversion > 0;
-      index++
-    ) {
-      if (sourceLots[index]?.lotOriginKey !== conversion.sourceLotOriginKey) {
-        continue;
+        const allocatedQuantity = roundToTwoDecimals(
+          Math.min(
+            availableAfterLoss[index] ?? 0,
+            unreservedConversionQuantity[conversionIndex] ?? 0,
+          ),
+        );
+
+        if (allocatedQuantity <= 0) continue;
+
+        availableAfterLoss[index] = roundToTwoDecimals(
+          (availableAfterLoss[index] ?? 0) - allocatedQuantity,
+        );
+        conversionOutQuantityByLot[index] = roundToTwoDecimals(
+          (conversionOutQuantityByLot[index] ?? 0) + allocatedQuantity,
+        );
+        conversionOutAmountByLot[index] = addBoundedAmount(
+          conversionOutAmountByLot[index] ?? 0,
+          conversion.costAmount,
+        );
+        unreservedConversionQuantity[conversionIndex] = roundToTwoDecimals(
+          (unreservedConversionQuantity[conversionIndex] ?? 0) -
+            allocatedQuantity,
+        );
       }
+    });
+  };
 
-      const allocatedQuantity = roundToTwoDecimals(
-        Math.min(availableAfterLoss[index] ?? 0, remainingConversion),
-      );
-      availableAfterLoss[index] = roundToTwoDecimals(
-        (availableAfterLoss[index] ?? 0) - allocatedQuantity,
-      );
-      conversionOutQuantityByLot[index] = roundToTwoDecimals(
-        (conversionOutQuantityByLot[index] ?? 0) + allocatedQuantity,
-      );
-      conversionOutAmountByLot[index] = addBoundedAmount(
-        conversionOutAmountByLot[index] ?? 0,
-        conversion.costAmount,
-      );
-      remainingConversion = roundToTwoDecimals(
-        remainingConversion - allocatedQuantity,
-      );
-    }
-
-    if (remainingConversion > 0) {
-      throw new Error("FIFO_CONVERSION_ALLOCATION_UNAVAILABLE");
-    }
-  }
+  reserveConversionLots();
 
   const lossAllocations: FifoLossLotAllocation[] = [];
   let lossLotIndex = 0;
@@ -378,6 +386,11 @@ export function calculateFifoLotSnapshots({
     availableAfterLoss.push(adjustmentQuantity);
     conversionOutQuantityByLot.push(0);
     conversionOutAmountByLot.push(0);
+    reserveConversionLots();
+  }
+
+  if (unreservedConversionQuantity.some((quantity) => quantity > 0)) {
+    throw new Error("FIFO_CONVERSION_ALLOCATION_UNAVAILABLE");
   }
 
   // availableAfterLoss는 이미 전환 확보분을 뺀 수량이다.
