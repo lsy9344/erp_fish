@@ -100,6 +100,7 @@ test("본사는 매출 검토 오른쪽 메뉴에서 전 지점의 월 현금 �
   await page.goto("/app/reports/daily?date=today");
 
   const menu = page.getByRole("navigation", { name: "리포트 메뉴" });
+  await expect(menu.getByRole("link", { name: "현금 매출" })).toBeVisible();
   const labels = await menu.getByRole("link").allTextContents();
   expect(labels.slice(-2)).toEqual(["매출 검토", "현금 매출"]);
   await menu.getByRole("link", { name: "현금 매출" }).click();
