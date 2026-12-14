@@ -252,16 +252,19 @@ export function ProductProfitabilityReport({
             <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-1/2">품목</TableHead>
-                  <TableHead className="w-[30%]">규격</TableHead>
+                  <TableHead className="w-2/5">품목</TableHead>
+                  <TableHead className="w-1/5">규격</TableHead>
                   <TableHead className="w-1/5 text-right">판매수량</TableHead>
+                  <TableHead className="w-1/5 text-right break-keep whitespace-normal">
+                    남은 수량
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {visibleItems.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={3}
+                      colSpan={4}
                       className="text-muted-foreground text-center"
                     >
                       검색 결과가 없습니다.
@@ -278,6 +281,9 @@ export function ProductProfitabilityReport({
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
                         {quantityFormatter.format(item.soldQuantity)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {quantityFormatter.format(item.remainingQuantity)}
                       </TableCell>
                     </TableRow>
                   ))
@@ -339,7 +345,8 @@ export function ProductProfitabilityReport({
         {tableVariant === "salesRanking" ? (
           <>
             판매수량 = 전일재고 + 당일매입 − 손실수량 − 당일재고. POS 실제 판매
-            데이터가 아닌 재고 흐름 기반 추정값입니다.
+            데이터가 아닌 재고 흐름 기반 추정값입니다. 남은 수량은 조회일에
+            당일재고를 입력한 전 지점의 합계입니다.
           </>
         ) : (
           <>
@@ -416,8 +423,12 @@ function ProductStoreSalesDialog({
           <DialogTitle>{item.productName} 매장별 판매수량</DialogTitle>
           <DialogDescription>
             {item.productSpec ? `${item.productSpec} · ` : ""}전체 판매수량{" "}
-            {quantityFormatter.format(item.soldQuantity)} · 판매 매장{" "}
-            {item.storeSales.length.toLocaleString("ko-KR")}곳
+            {quantityFormatter.format(item.soldQuantity)} · 전체 남은 수량{" "}
+            {quantityFormatter.format(item.remainingQuantity)} · 판매 매장{" "}
+            {item.storeSales
+              .filter((store) => store.soldQuantity > 0)
+              .length.toLocaleString("ko-KR")}
+            곳
           </DialogDescription>
         </DialogHeader>
 
@@ -432,6 +443,7 @@ function ProductStoreSalesDialog({
                 <TableRow>
                   <TableHead>매장</TableHead>
                   <TableHead className="text-right">판매수량</TableHead>
+                  <TableHead className="text-right">남은 수량</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -443,6 +455,9 @@ function ProductStoreSalesDialog({
                     <TableCell className="text-right tabular-nums">
                       {quantityFormatter.format(store.soldQuantity)}
                     </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {quantityFormatter.format(store.remainingQuantity)}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -451,8 +466,9 @@ function ProductStoreSalesDialog({
         )}
 
         <p className="text-muted-foreground text-xs">
-          판매수량이 있는 매장만 표시합니다. POS 실제 판매가 아니라 재고
-          흐름으로 계산한 추정값입니다.
+          판매수량이나 남은 수량이 있는 매장만 표시하며, 당일재고를 입력하지
+          않은 매장은 빠집니다. 판매수량은 POS 실제 판매가 아니라 재고 흐름으로
+          계산한 추정값입니다.
         </p>
       </DialogContent>
     </Dialog>

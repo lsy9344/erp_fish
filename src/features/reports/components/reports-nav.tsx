@@ -11,7 +11,8 @@ export type ReportKey =
   | "inventory"
   | "ecount-supply"
   | "product-review"
-  | "sales-review";
+  | "sales-review"
+  | "cash-sales";
 
 type ReportLink = { key: ReportKey; label: string; href: string };
 type ReportGroup = { label: string; items: ReportLink[] };
@@ -60,6 +61,17 @@ const REPORT_GROUPS: ReportGroup[] = [
         key: "sales-review",
         label: "매출 검토",
         href: "/app/reports/sales-review",
+      },
+    ],
+  },
+  // 현금 매출은 추정이 아니라 입력값이므로 "검토 (추정)"과 묶지 않고 바로 오른쪽에 둔다.
+  {
+    label: "매출/결제",
+    items: [
+      {
+        key: "cash-sales",
+        label: "현금 매출",
+        href: "/app/reports/cash-sales",
       },
     ],
   },

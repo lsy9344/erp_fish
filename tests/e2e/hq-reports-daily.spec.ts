@@ -513,6 +513,7 @@ test.describe("일별 차트와 품목 순위 전용 데이터", () => {
       "품목",
       "규격",
       "판매수량",
+      "남은 수량",
     ]);
     const salesRankingTable = section.getByRole("table");
     expect(
@@ -540,7 +541,8 @@ test.describe("일별 차트와 품목 순위 전용 데이터", () => {
       "검색전용품목01",
     );
     await expect(rows.first().locator("td").nth(1)).toHaveText("숨은규격01");
-    await expect(rows.first().locator("td").nth(2)).toHaveText(/\d/);
+    await expect(rows.first().locator("td").nth(2)).toHaveText("12");
+    await expect(rows.first().locator("td").nth(3)).toHaveText("0");
     await expect(rows.last()).toContainText("검색전용품목10");
     await expect(section.getByText("검색전용품목11")).toHaveCount(0);
 
@@ -554,13 +556,22 @@ test.describe("일별 차트와 품목 순위 전용 데이터", () => {
     await expect(storeSalesDialog).toContainText(
       "검색전용품목01 매장별 판매수량",
     );
-    await expect(storeSalesDialog).toContainText("전체 판매수량 12");
-    await expect(storeSalesDialog).toContainText("품목 순위점");
-    await expect(
-      storeSalesDialog.getByRole("table", {
-        name: "검색전용품목01 매장별 판매수량 목록",
-      }),
-    ).toContainText("12");
+    await expect(storeSalesDialog).toContainText(
+      "전체 판매수량 12 · 전체 남은 수량 0 · 판매 매장 1곳",
+    );
+    const storeSalesTable = storeSalesDialog.getByRole("table", {
+      name: "검색전용품목01 매장별 판매수량 목록",
+    });
+    await expect(storeSalesTable.getByRole("columnheader")).toHaveText([
+      "매장",
+      "판매수량",
+      "남은 수량",
+    ]);
+    await expect(storeSalesTable.locator("tbody td")).toHaveText([
+      "품목 순위점",
+      "12",
+      "0",
+    ]);
     await expect(storeSalesDialog).toContainText(
       "POS 실제 판매가 아니라 재고 흐름으로 계산한 추정값입니다.",
     );
@@ -584,7 +595,7 @@ test.describe("일별 차트와 품목 순위 전용 데이터", () => {
     await search.fill("없는 품목");
     await expect(rows).toHaveCount(1);
     await expect(rows.first().locator("td")).toHaveCount(1);
-    await expect(rows.first().locator("td")).toHaveAttribute("colspan", "3");
+    await expect(rows.first().locator("td")).toHaveAttribute("colspan", "4");
     await expect(rows.first()).toHaveText("검색 결과가 없습니다.");
 
     await expect(section).toContainText(

@@ -1486,7 +1486,7 @@ export function buildProductCategoryPerformance(
 
 // WO(2026-06-25): 당일 품목별 추정 이익률 + 전체 판매분 합산 요약.
 // buildProductCategoryPerformance와 동일한 헬퍼(getItemSoldQuantity / getItemSalesUnitPrice /
-// getItemCogs)와 동일한 행 제외 규칙(당일재고 null·판매수량 0 이하 제외)을 쓰므로,
+// getItemCogs)를 쓰고, 판매수량 0 이하 행은 남은 수량만 더하고 매출·이익 합계에서는 빼므로,
 // 품목 행 합계와 냉동/생물 카테고리 합계는 같은 기준으로 맞는다(테스트로 보장).
 // 기타 카테고리는 카테고리 차트와 동일하게 제외한다.
 export function buildProductProfitability(
@@ -1504,6 +1504,7 @@ export function buildProductProfitability(
       productSpec: string;
       productCategory: "냉동" | "생물";
       soldQuantity: number;
+      remainingQuantity: number;
       sales: number;
       cogs: number;
       usedCostFallback: boolean;
@@ -1517,45 +1518,54 @@ export function buildProductProfitability(
         continue;
       }
 
-      const soldQuantity = getItemSoldQuantity(item);
-      if (soldQuantity === null || soldQuantity <= 0) continue;
+      const soldQuantity = Math.max(getItemSoldQuantity(item) ?? 0, 0);
+      // 남은 수량은 전 지점 합계라서 그날 판매가 없던 지점의 재고도 더한다.
+      const remainingQuantity = item.currentQuantity ?? 0;
+      if (soldQuantity === 0 && remainingQuantity <= 0) continue;
 
       // 같은 품목이 여러 지점에 있으면 합산한다. productId가 없으면 품목명으로 묶는다.
       const key = item.productId ?? `name:${item.productName ?? ""}`;
-      const { amount: salesAmount, usedPlannedPrice } = getItemEstimatedSales(
-        item,
-        soldQuantity,
-      );
-
       const stats = byProduct.get(key) ?? {
         productId: item.productId ?? key,
         productName: item.productName ?? "이름 없음",
         productSpec: item.productSpec ?? "",
         productCategory: item.productCategory,
         soldQuantity: 0,
+        remainingQuantity: 0,
         sales: 0,
         cogs: 0,
         usedCostFallback: false,
         storeSales: new Map<string, ProductStoreSalesItem>(),
       };
-      stats.soldQuantity += soldQuantity;
-      stats.sales += salesAmount;
-      stats.cogs += getItemCogs(item, soldQuantity);
+      stats.remainingQuantity += remainingQuantity;
+      if (soldQuantity > 0) {
+        const { amount: salesAmount, usedPlannedPrice } = getItemEstimatedSales(
+          item,
+          soldQuantity,
+        );
+        stats.soldQuantity += soldQuantity;
+        stats.sales += salesAmount;
+        stats.cogs += getItemCogs(item, soldQuantity);
+        if (!usedPlannedPrice) stats.usedCostFallback = true;
+      }
       if (ledger.storeId && ledger.storeName) {
         const storeStats = stats.storeSales.get(ledger.storeId) ?? {
           storeId: ledger.storeId,
           storeName: ledger.storeName,
           soldQuantity: 0,
+          remainingQuantity: 0,
         };
         storeStats.soldQuantity += soldQuantity;
+        storeStats.remainingQuantity += remainingQuantity;
         stats.storeSales.set(ledger.storeId, storeStats);
       }
-      if (!usedPlannedPrice) stats.usedCostFallback = true;
       byProduct.set(key, stats);
     }
   }
 
   const items: ProductProfitabilityReportItem[] = Array.from(byProduct.values())
+    // 재고만 있고 어느 지점에서도 팔리지 않은 품목은 판매 현황에 넣지 않는다.
+    .filter((stats) => stats.soldQuantity > 0)
     .map((stats): ProductProfitabilityReportItem => {
       const grossProfit = stats.sales - stats.cogs;
       // 추정 매출이 0이면 이익률을 낼 수 없다(0 나눗셈 방지).
@@ -1574,6 +1584,7 @@ export function buildProductProfitability(
         productSpec: stats.productSpec,
         productCategory: stats.productCategory,
         soldQuantity: stats.soldQuantity,
+        remainingQuantity: stats.remainingQuantity,
         estimatedSalesAmount: stats.sales,
         estimatedCogsAmount: stats.cogs,
         estimatedGrossProfit: grossProfit,

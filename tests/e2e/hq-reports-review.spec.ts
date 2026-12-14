@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { setupReportFixtures, login } from "./_helpers/hq-reports";
+import {
+  setupReportFixtures,
+  STORE_IDS,
+  login,
+  getCurrentMonthInput,
+} from "./_helpers/hq-reports";
 
 setupReportFixtures();
 
@@ -87,7 +92,44 @@ test("본사는 매출 검토 페이지에서 지점별 매출 차트와 표를 
   ).toBeVisible();
 });
 
-test("지점장은 품목 검토와 매출 검토 페이지에 접근할 수 없다", async ({
+test("본사는 매출 검토 오른쪽 메뉴에서 전 지점의 월 현금 매출을 스크롤 없이 본다", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await login(page, "hq@example.com");
+  await page.goto("/app/reports/daily?date=today");
+
+  const menu = page.getByRole("navigation", { name: "리포트 메뉴" });
+  const labels = await menu.getByRole("link").allTextContents();
+  expect(labels.slice(-2)).toEqual(["매출 검토", "현금 매출"]);
+  await menu.getByRole("link", { name: "현금 매출" }).click();
+
+  await expect(page).toHaveURL(/\/app\/reports\/cash-sales$/);
+  await expect(page.getByRole("heading", { name: "현금 매출" })).toBeVisible();
+  await expect(page.getByLabel("조회 월")).toHaveValue(getCurrentMonthInput());
+
+  // 총매출 30만원(카드 19만·기타 1만) 중 현금 10만원만 보인다.
+  await expect(
+    page.getByTestId(`hq-report-cash-sales-${STORE_IDS.closed}`),
+  ).toContainText("₩100,000");
+  await expect(
+    page.getByTestId(`hq-report-cash-sales-${STORE_IDS.empty}`),
+  ).toContainText("입력 없음");
+  await expect(page.getByTestId("hq-report-cash-sales-total")).toBeInViewport({
+    ratio: 1,
+  });
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+  await page.goto("/app/reports/cash-sales?month=2026-05");
+  await expect(
+    page.getByTestId(`hq-report-cash-sales-${STORE_IDS.closed}`),
+  ).toContainText("₩777,000");
+  await expect(page.getByTestId("hq-report-cash-sales-total")).toContainText(
+    "₩777,000",
+  );
+});
+
+test("지점장은 품목 검토와 매출 검토, 현금 매출 페이지에 접근할 수 없다", async ({
   page,
 }) => {
   await login(page, "manager@example.com");
@@ -98,6 +140,11 @@ test("지점장은 품목 검토와 매출 검토 페이지에 접근할 수 없
   ).toBeVisible();
 
   await page.goto("/app/reports/sales-review?date=today");
+  await expect(
+    page.getByRole("heading", { name: "접근 권한이 없습니다." }),
+  ).toBeVisible();
+
+  await page.goto("/app/reports/cash-sales");
   await expect(
     page.getByRole("heading", { name: "접근 권한이 없습니다." }),
   ).toBeVisible();

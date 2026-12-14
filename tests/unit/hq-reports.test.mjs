@@ -307,7 +307,7 @@ test("HQ daily chart has distinct sales and gross-margin views with shared warni
   assert.doesNotMatch(chartSource, /추정 매출액|추정 이익률/);
 });
 
-test("daily product table is searchable, quantity-ranked, and limited to three columns", () => {
+test("daily product table is searchable, quantity-ranked, and limited to four columns", () => {
   const componentSource = readProjectFile(
     "src",
     "features",
@@ -370,10 +370,10 @@ test("daily product table is searchable, quantity-ranked, and limited to three c
   );
   assert.match(componentSource, /mx-auto flex w-full max-w-2xl flex-col gap-3/);
   assert.match(componentSource, /<Table className="table-fixed">/);
-  assert.match(componentSource, /<TableHead className="w-1\/2">품목/);
-  assert.match(componentSource, /<TableHead className="w-\[30%\]">규격/);
+  assert.match(componentSource, /<TableHead className="w-2\/5">품목/);
+  assert.match(componentSource, /<TableHead className="w-1\/5">규격/);
   assert.match(componentSource, /className="w-1\/5 text-right"/);
-  assert.match(componentSource, /colSpan=\{3\}/);
+  assert.match(componentSource, /colSpan=\{4\}/);
   assert.match(componentSource, /검색 결과가 없습니다\./);
   assert.match(componentSource, /추정 판매 수량/);
   assert.match(componentSource, /추정 판매액/);
@@ -752,8 +752,18 @@ test("buildProductProfitability returns per-item rows that reconcile with catego
   assert.equal(gal.salesBasis, "planned");
   assert.equal(gal.statusLabel, "추정");
   assert.deepEqual(gal.storeSales, [
-    { storeId: "store-a", storeName: "가락점", soldQuantity: 12 },
-    { storeId: "store-b", storeName: "노량진점", soldQuantity: 4 },
+    {
+      storeId: "store-a",
+      storeName: "가락점",
+      soldQuantity: 12,
+      remainingQuantity: 3,
+    },
+    {
+      storeId: "store-b",
+      storeName: "노량진점",
+      soldQuantity: 4,
+      remainingQuantity: 0,
+    },
   ]);
   assert.equal(
     gal.storeSales.reduce((sum, store) => sum + store.soldQuantity, 0),
@@ -766,7 +776,12 @@ test("buildProductProfitability returns per-item rows that reconcile with catego
   assert.equal(saewoo.salesBasis, "cost");
   assert.equal(saewoo.statusLabel, "판매가 미반영");
   assert.deepEqual(saewoo.storeSales, [
-    { storeId: "store-a", storeName: "가락점", soldQuantity: 5 },
+    {
+      storeId: "store-a",
+      storeName: "가락점",
+      soldQuantity: 5,
+      remainingQuantity: 3,
+    },
   ]);
 
   // 인수 조건: 품목 합계 = 냉동/생물 카테고리 합계.
@@ -777,6 +792,100 @@ test("buildProductProfitability returns per-item rows that reconcile with catego
   assert.equal(summary.totalGrossMarginRate, 12_000 / 34_000);
   assert.equal(summary.salesPriceFallbackItemCount, 1);
   assert.equal(summary.unavailableItemCount, 0);
+});
+
+test("buildProductProfitability sums remaining stock across every store, including stores without sales", async () => {
+  const queryPath = assertProjectFile(
+    "src",
+    "features",
+    "reports",
+    "queries.ts",
+  );
+  const { buildProductProfitability } = await import(
+    pathToFileURL(queryPath).href
+  );
+  const oyster = {
+    productId: "p-oyster",
+    productName: "생굴",
+    productSpec: "10kg",
+    productCategory: "생물",
+    purchasedQuantity: 0,
+    unitPrice: 1_000,
+    plannedUnitPrice: 2_000,
+  };
+
+  const summary = buildProductProfitability([
+    {
+      storeId: "store-no-sales",
+      storeName: "가락점",
+      ledgerInventoryItems: [
+        { ...oyster, previousQuantity: 7, currentQuantity: 7 },
+        // 어느 지점에서도 팔리지 않은 품목은 재고가 있어도 판매 현황에 나오지 않는다.
+        {
+          ...oyster,
+          productId: "p-unsold",
+          productName: "안 팔린 품목",
+          previousQuantity: 3,
+          currentQuantity: 3,
+        },
+      ],
+    },
+    {
+      storeId: "store-sales",
+      storeName: "노량진점",
+      ledgerInventoryItems: [
+        { ...oyster, previousQuantity: 10, currentQuantity: 5.5 },
+      ],
+    },
+    {
+      storeId: "store-sold-out",
+      storeName: "마포점",
+      ledgerInventoryItems: [
+        { ...oyster, previousQuantity: 2, currentQuantity: 0 },
+      ],
+    },
+    {
+      // 당일재고 미입력과 재고·판매가 모두 없는 지점은 상세에 나오지 않는다.
+      storeId: "store-missing",
+      storeName: "사당점",
+      ledgerInventoryItems: [
+        { ...oyster, previousQuantity: 9, currentQuantity: null },
+      ],
+    },
+    {
+      storeId: "store-none",
+      storeName: "안양점",
+      ledgerInventoryItems: [
+        { ...oyster, previousQuantity: 0, currentQuantity: 0 },
+      ],
+    },
+  ]);
+
+  assert.equal(summary.items.length, 1);
+  const [item] = summary.items;
+  assert.equal(item.soldQuantity, 6.5);
+  assert.equal(item.estimatedSalesAmount, 13_000);
+  assert.equal(item.remainingQuantity, 12.5);
+  assert.deepEqual(item.storeSales, [
+    {
+      storeId: "store-sales",
+      storeName: "노량진점",
+      soldQuantity: 4.5,
+      remainingQuantity: 5.5,
+    },
+    {
+      storeId: "store-sold-out",
+      storeName: "마포점",
+      soldQuantity: 2,
+      remainingQuantity: 0,
+    },
+    {
+      storeId: "store-no-sales",
+      storeName: "가락점",
+      soldQuantity: 0,
+      remainingQuantity: 7,
+    },
+  ]);
 });
 
 test("estimated sales subtract loss quantity (loss is not counted as sold)", async () => {
